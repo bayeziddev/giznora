@@ -16,6 +16,13 @@ function safeDestination(value?: string) {
   const url = (value || '/checkout').trim();
   return url.startsWith('/') || /^https:\/\//i.test(url) ? url : '/checkout';
 }
+/** A CTA URL that points at one of our own product pages (/product/<slug>, with or without our domain). */
+function productSlugFromUrl(url: string): string {
+  const match = url.match(/^(?:https:\/\/(?:www\.)?giznora\.site)?\/product\/([a-z0-9-]+)\/?$/i);
+  return match ? match[1].toLowerCase() : '';
+}
+/** The checkout and cart need something in them; a bare link there lands on "Your cart is empty". */
+const needsProduct = (url: string) => /^\/(checkout|cart)\/?$/i.test(url);
 function useCountdown(target?: string) {
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
@@ -51,20 +58,27 @@ export function LandingPage() {
   const c = campaign.content;
   const destination = safeDestination(c.ctaUrl);
   const label = c.ctaLabel || 'অর্ডার করুন';
+  // Which shop product the order button buys. Pages saved without a product
+  // but with a /product/<slug> link, or with the default /checkout link and a
+  // page URL that matches a product's slug, still check out that product
+  // instead of an empty (or someone else's leftover) checkout.
+  const explicitSlug = c.productSlug || productSlugFromUrl(destination);
+  const orderSlug = explicitSlug || (needsProduct(destination) ? campaign.slug : '');
   async function orderNow() {
-    if (!c.productSlug || ordering) return;
+    if (!orderSlug || ordering) return;
     setOrdering(true);
     try {
-      const result = await api<{ product: { id: number; name: string; slug: string; image_url: string; category?: { slug: string } | null; moq: number } }>(`/api/products/${encodeURIComponent(c.productSlug)}`);
+      const result = await api<{ product: { id: number; name: string; slug: string; image_url: string; category?: { slug: string } | null; moq: number } }>(`/api/products/${encodeURIComponent(orderSlug)}`);
       const product = result.product;
-      setDirectBuy({ product_id: product.id, qty: product.moq, name: product.name, slug: product.slug, image_url: product.image_url, category: product.category?.slug ?? null });
+      setDirectBuy({ product_id: product.id, qty: Math.max(1, product.moq || 1), name: product.name, slug: product.slug, image_url: product.image_url, category: product.category?.slug ?? null });
       navigate('/checkout');
     } catch {
+      setDirectBuy(null);
       toast('পণ্যটি এখন অর্ডার করা যাচ্ছে না। পণ্যের পেজে গিয়ে বিস্তারিত দেখুন।', 'error');
-      navigate(`/product/${encodeURIComponent(c.productSlug)}`);
+      navigate(explicitSlug ? `/product/${encodeURIComponent(explicitSlug)}` : '/catalog');
     } finally { setOrdering(false); }
   }
-  const cta = c.productSlug
+  const cta = orderSlug
     ? <button className="lp-cta" type="button" onClick={() => void orderNow()} disabled={ordering}>{ordering ? 'লোড হচ্ছে…' : label}<span aria-hidden="true"> →</span></button>
     : <a className="lp-cta" href={destination}>{label}<span aria-hidden="true"> →</span></a>;
   return (
