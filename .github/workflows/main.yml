@@ -123,13 +123,16 @@ jobs:
       - name: Build ecommerce storefront
         run: npm run build --workspace web
 
-      - name: Prepare SPA fallback
+      # Cloudflare Pages serves index.html for every unknown path (/checkout,
+      # /admin, /product/...) with status 200 as long as the upload has NO
+      # top-level 404.html. Do not add 404.html, a `/* /index.html 200`
+      # _redirects rule (Pages rejects it as an infinite loop) or per-route
+      # copies like checkout/index.html (Pages 308-redirects /checkout to
+      # /checkout/ for those) — each of them breaks the SPA routing.
+      - name: Check SPA fallback
         run: |
-          cp web/dist/index.html web/dist/404.html
-          mkdir -p web/dist/checkout
-          cp web/dist/index.html web/dist/checkout/index.html
-          echo '/* /index.html 200' > web/dist/_redirects
-          touch web/dist/.nojekyll
+          rm -f web/dist/404.html web/dist/_redirects
+          test -f web/dist/index.html
 
       - name: Deploy storefront to Cloudflare Pages
         run: npx wrangler pages deploy web/dist --project-name giznora --branch main --commit-dirty=true
@@ -138,7 +141,7 @@ jobs:
         run: |
           URL="https://giznora-elz.pages.dev"
           for i in $(seq 1 12); do
-            if curl -fsS --max-time 10 "$URL/checkout" | grep -qi 'Giznora'; then
+            if curl -fsSL --max-time 10 "$URL/checkout" | grep -qi 'Giznora'; then
               echo "Storefront and checkout are live: $URL"
               exit 0
             fi
