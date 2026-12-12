@@ -15,7 +15,7 @@ type LandingPageRow = { id: number; slug: string; title: string; published: numb
 type LandingPage = LandingPageRow & { content: CampaignContent };
 const blankContent = (): CampaignContent => ({
   eyebrow: 'বিশেষ অফার', headline: '', summary: '', heroImage: '', heroAlt: '', productName: '',
-  price: '', oldPrice: '', benefits: [''], offerEndsAt: '', ctaLabel: 'অর্ডার করুন', ctaUrl: '/checkout', sections: [], productSlug: '',
+  price: '', oldPrice: '', benefits: [''], offerEndsAt: '', ctaLabel: 'অর্ডার করুন', ctaUrl: '', sections: [], productSlug: '',
 });
 const slugify = (value: string) => value.toLowerCase().trim().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 80);
 
@@ -45,6 +45,7 @@ export function LandingPages() {
   const [editing, setEditing] = useState<LandingPage | null>(null);
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState('');
+  const [brokenImage, setBrokenImage] = useState('');
   const [error, setError] = useState('');
   const load = useCallback(() => {
     setLoading(true);
@@ -55,9 +56,19 @@ export function LandingPages() {
   }, []);
   useEffect(load, [load]);
   useEffect(() => {
-    api<{ products: Product[] }>('/api/products?limit=100')
-      .then((result) => setProducts(result.products))
-      .catch(() => setProducts([]));
+    // The catalogue API returns at most 60 products per page, so walk every
+    // page — otherwise products past the first 60 never appear in the picker.
+    let cancelled = false;
+    (async () => {
+      const all: Product[] = [];
+      for (let page = 1; page <= 50; page += 1) {
+        const result = await api<{ products: Product[]; pages?: number }>(`/api/products?limit=60&page=${page}`);
+        all.push(...result.products);
+        if (!result.products.length || page >= (result.pages ?? 1)) break;
+      }
+      if (!cancelled) setProducts(all);
+    })().catch(() => { if (!cancelled) setProducts([]); });
+    return () => { cancelled = true; };
   }, []);
 
   function createPage() {
@@ -91,7 +102,20 @@ export function LandingPages() {
   async function save(event: FormEvent) {
     event.preventDefault();
     if (!editing) return;
-    const payload = { title: editing.title.trim(), slug: editing.slug || slugify(editing.title), published: Boolean(editing.published), content: editing.content };
+    const slug = editing.slug || slugify(editing.title);
+    let content = editing.content;
+    // No product picked: if the product name or page URL is exactly a shop
+    // product's slug (e.g. "portable-electric-kettle"), link that product.
+    if (!content.productSlug) {
+      const guess = products.find((p) => p.slug === slugify(content.productName) || p.slug === slug);
+      if (guess) content = { ...content, productSlug: guess.slug };
+    }
+    const cta = content.ctaUrl.trim();
+    if (!content.productSlug && (!cta || /^\/(checkout|cart)\/?$/i.test(cta))) {
+      toast('অর্ডার বাটনের জন্য "দোকানের প্রোডাক্ট" থেকে পণ্যটি বেছে নিন — নাহলে কাস্টমার খালি checkout পেজে যাবে।', 'error');
+      return;
+    }
+    const payload = { title: editing.title.trim(), slug, published: Boolean(editing.published), content };
     if (!payload.title || !payload.slug) { toast('শিরোনাম ও URL slug দিন', 'error'); return; }
     setSaving(true);
     try {
@@ -145,16 +169,17 @@ export function LandingPages() {
             <label className="field"><span>প্রোডাক্টের নাম</span><input className="input" maxLength={160} value={editing.content.productName} onChange={(e) => update('productName', e.target.value)} /></label>
             <div className="lp-two-fields"><label className="field"><span>অফার মূল্য (৳)</span><input className="input" inputMode="decimal" value={editing.content.price} onChange={(e) => update('price', e.target.value)} placeholder="1,490" /></label><label className="field"><span>আগের মূল্য (ঐচ্ছিক)</span><input className="input" inputMode="decimal" value={editing.content.oldPrice} onChange={(e) => update('oldPrice', e.target.value)} placeholder="1,990" /></label></div>
             <label className="field"><span>প্রধান প্রোডাক্ট ছবি</span><input className="input" type="file" accept="image/jpeg,image/png,image/webp,image/avif" disabled={Boolean(uploading)} onChange={(e) => void imageChanged(e, 'heroImage')} /><small className="muted">ছবি ১,৮০০px-এর মধ্যে WebP-তে কম্প্রেস হয়, দ্রুত দেখানোর জন্য। {uploading === 'hero' ? 'আপলোড হচ্ছে…' : ''}</small></label>
-            <label className="field"><span>অথবা ছবির URL দিন</span><input className="input" type="url" value={editing.content.heroImage} onChange={(e) => update('heroImage', e.target.value)} placeholder="https://... অথবা /files/..." /></label>
+            <label className="field"><span>অথবা ছবির URL দিন</span><input className="input" type="text" inputMode="url" spellCheck={false} value={editing.content.heroImage} onChange={(e) => update('heroImage', e.target.value)} placeholder="https://... অথবা /files/..." /></label>
             <label className="field"><span>ছবির বর্ণনা (alt text)</span><input className="input" value={editing.content.heroAlt} onChange={(e) => update('heroAlt', e.target.value)} placeholder="প্রোডাক্টের ছবি" /></label>
-            {editing.content.heroImage && <img className="lp-upload-preview" src={mediaUrl(editing.content.heroImage)} alt={editing.content.heroAlt || editing.content.productName || 'প্রোডাক্ট প্রিভিউ'} />}
+            {editing.content.heroImage && <img key={editing.content.heroImage} className="lp-upload-preview" src={mediaUrl(editing.content.heroImage)} alt={editing.content.heroAlt || editing.content.productName || 'প্রোডাক্ট প্রিভিউ'} onLoad={() => setBrokenImage('')} onError={() => setBrokenImage(editing.content.heroImage)} />}
+            {brokenImage && brokenImage === editing.content.heroImage && <div className="alert error">এই লিংকে কোনো ছবি পাওয়া যায়নি। এটা সম্ভবত ছবির পেজের লিংক (যেমন postimg.cc/…), সরাসরি ছবির লিংক নয়। ছবিটি ওপরে "Choose File" দিয়ে আপলোড করুন, অথবা .jpg / .png / .webp দিয়ে শেষ হওয়া সরাসরি লিংক দিন।</div>}
             <label className="field"><span>মূল সুবিধাগুলো — প্রতি লাইনে একটি</span><textarea className="textarea" rows={4} value={editing.content.benefits.join('\n')} onChange={(e) => update('benefits', e.target.value.split('\n').slice(0, 12))} placeholder={'দ্রুত ব্যবহার করা যায়\nগুণগত মানে নিশ্চিন্ত\nসারা দেশে ডেলিভারি'} /></label>
           </div></section>
           <section className="panel lp-form-card"><div className="panel-body stack gap-16">
             <h3>৩. অফার টাইমিং ও অর্ডার বাটন</h3>
             <label className="field"><span>অফারের শেষ সময় (ঐচ্ছিক)</span><input className="input" type="datetime-local" value={editing.content.offerEndsAt ? editing.content.offerEndsAt.slice(0, 16) : ''} onChange={(e) => update('offerEndsAt', e.target.value ? new Date(e.target.value).toISOString() : '')} /><small className="muted">কাউন্টডাউন প্রকৃত শেষ সময়ে থামবে; সময় না দিলে কাউন্টডাউন দেখানো হবে না।</small></label>
             <label className="field"><span>বাটনের লেখা</span><select className="input" value={editing.content.ctaLabel} onChange={(e) => update('ctaLabel', e.target.value)}><option>অর্ডার করুন</option><option>এখনই অর্ডার করুন</option><option>Order now</option><option>Shop now</option><option>এখনই কিনুন</option></select></label>
-            <label className="field"><span>বাটনে ক্লিক করলে যেখানে যাবে</span><input className="input" value={editing.content.ctaUrl} onChange={(e) => update('ctaUrl', e.target.value)} placeholder="/checkout, /cart বা product URL" /><small className="muted">দোকানের ভেতরের URL (যেমন /checkout) অথবা সম্পূর্ণ https:// URL দিন।</small></label>
+            <label className="field"><span>বাটনে ক্লিক করলে যেখানে যাবে</span><input className="input" value={editing.content.ctaUrl} onChange={(e) => update('ctaUrl', e.target.value)} placeholder="/product/portable-electric-kettle বা https://..." /><small className="muted">ওপরে প্রোডাক্ট বাছলে এটা লাগবে না — বাটন সরাসরি সেই পণ্যের checkout খুলবে। প্রোডাক্ট না বাছলে একটি পণ্যের পেজ (/product/…) বা সম্পূর্ণ https:// URL দিন; শুধু /checkout দিলে কাস্টমার খালি কার্ট দেখবে।</small></label>
           </div></section>
           <section className="panel lp-form-card"><div className="panel-body stack gap-16">
             <div className="lp-editor-top"><h3>৪. অতিরিক্ত ছবি ও বিবরণ</h3><div className="row gap-8 wrap-row"><button type="button" className="btn ghost sm" onClick={() => update('sections', [...editing.content.sections, { title: '', body: '', image: '', alt: '' }])}>＋ লেখা যোগ করুন</button><button type="button" className="btn ghost sm" disabled={Boolean(uploading)} onClick={() => document.getElementById('lp-extra-image')?.click()}>＋ ছবি যোগ করুন</button></div></div>
@@ -162,7 +187,7 @@ export function LandingPages() {
             {!editing.content.sections.length && <p className="muted">কাস্টমারকে পণ্যের বিস্তারিত বোঝাতে আরও ছবি ও বিবরণের ব্লক যোগ করতে পারেন।</p>}
             {editing.content.sections.map((section, index) => <div className="lp-section-editor" key={`${section.image}-${index}`}>
               {section.image && <img src={mediaUrl(section.image)} alt={section.alt || ''} loading="lazy" />}
-              <label className="field"><span>ছবির URL (ঐচ্ছিক)</span><input className="input" type="url" value={section.image} onChange={(e) => update('sections', editing.content.sections.map((item, i) => i === index ? { ...item, image: e.target.value } : item))} placeholder="https://... অথবা /files/..." /></label>
+              <label className="field"><span>ছবির URL (ঐচ্ছিক)</span><input className="input" type="text" inputMode="url" spellCheck={false} value={section.image} onChange={(e) => update('sections', editing.content.sections.map((item, i) => i === index ? { ...item, image: e.target.value } : item))} placeholder="https://... অথবা /files/..." /></label>
               <label className="field"><span>ব্লকের শিরোনাম</span><input className="input" value={section.title} onChange={(e) => update('sections', editing.content.sections.map((item, i) => i === index ? { ...item, title: e.target.value } : item))} placeholder="পণ্যের বিশেষত্ব" /></label>
               <label className="field"><span>বিস্তারিত</span><textarea className="textarea" rows={3} value={section.body} onChange={(e) => update('sections', editing.content.sections.map((item, i) => i === index ? { ...item, body: e.target.value } : item))} /></label>
               <label className="field"><span>ছবির বর্ণনা</span><input className="input" value={section.alt} onChange={(e) => update('sections', editing.content.sections.map((item, i) => i === index ? { ...item, alt: e.target.value } : item))} /></label>
